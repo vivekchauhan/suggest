@@ -1,0 +1,171 @@
+//! `suggest`: history-based ghost-text suggestions for bash.
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::Path;
+
+const TAIL_BYTES: u64 = 1 << 20;
+const DECAY: f64 = 0.99;
+const INIT_BASH: &str = include_str!("init.bash");
+
+/// Read at most the last `limit` bytes; a truncated read drops the partial first line.
+fn read_tail(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    let mut f = File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let mut buf = Vec::new();
+    if len > limit {
+        f.seek(SeekFrom::Start(len - limit)).ok()?;
+        f.read_to_end(&mut buf).ok()?;
+        let cut = buf.iter().position(|&b| b == b'\n').map_or(buf.len(), |i| i + 1);
+        buf.drain(..cut);
+    } else {
+        f.read_to_end(&mut buf).ok()?;
+    }
+    Some(buf)
+}
+
+/// `#` followed only by digits: a HISTTIMEFORMAT timestamp line.
+fn is_timestamp(line: &[u8]) -> bool {
+    line.len() > 1 && line[0] == b'#' && line[1..].iter().all(u8::is_ascii_digit)
+}
+
+/// Best completion suffix for `prefix`, scoring each unique line by sum of DECAY^age.
+fn best_suffix<'a>(data: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+    if prefix.is_empty() {
+        return None;
+    }
+    // line -> (score, age of newest occurrence)
+    let mut scores: HashMap<&[u8], (f64, usize)> = HashMap::new();
+    let (mut weight, mut age) = (1.0_f64, 0_usize);
+    for raw in data.rsplit(|&b| b == b'\n') {
+        let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+        if line.is_empty() || is_timestamp(line) {
+            continue;
+        }
+        if line.len() > prefix.len() && line.starts_with(prefix) {
+            scores.entry(line).or_insert((0.0, age)).0 += weight;
+        }
+        weight *= DECAY;
+        age += 1;
+    }
+    scores
+        .into_iter()
+        .max_by(|(_, (sa, aa)), (_, (sb, ab))| sa.total_cmp(sb).then(ab.cmp(aa)))
+        .map(|(line, _)| &line[prefix.len()..])
+}
+
+fn shell_quote(s: &[u8]) -> Vec<u8> {
+    let mut out = vec![b'\''];
+    for &b in s {
+        if b == b'\'' {
+            out.extend_from_slice(b"'\\''");
+        } else {
+            out.push(b);
+        }
+    }
+    out.push(b'\'');
+    out
+}
+
+fn main() {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let mut out = std::io::stdout().lock();
+    match args.iter().map(|a| a.as_bytes()).collect::<Vec<_>>().as_slice() {
+        [b"query", hist, prefix] => {
+            if let Some(data) = read_tail(Path::new(OsStr::from_bytes(hist)), TAIL_BYTES) {
+                if let Some(s) = best_suffix(&data, prefix) {
+                    let _ = out.write_all(s);
+                }
+            }
+        }
+        [b"init", b"bash"] => {
+            let exe = std::env::current_exe().map(|p| p.into_os_string().into_vec()).unwrap_or_default();
+            let quoted = shell_quote(&exe);
+            let script = INIT_BASH.as_bytes();
+            let key = b"__SUGGEST_BIN__";
+            let mut i = 0;
+            while i < script.len() {
+                if script[i..].starts_with(key) {
+                    let _ = out.write_all(&quoted);
+                    i += key.len();
+                } else {
+                    let _ = out.write_all(&script[i..=i]);
+                    i += 1;
+                }
+            }
+        }
+        _ => {
+            eprintln!("usage: suggest query <HISTFILE> <PREFIX>\n       suggest init bash");
+            std::process::exit(2);
+        }
+    }
+    let _ = out.flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn q<'a>(d: &'a str, p: &str) -> Option<&'a [u8]> {
+        best_suffix(d.as_bytes(), p.as_bytes())
+    }
+
+    #[test]
+    fn prefix_match() {
+        assert_eq!(q("ls\ngit status\necho hi\n", "git"), Some(&b" status"[..]));
+        assert_eq!(q("ls\n", "git"), None);
+        assert_eq!(q("git status\n", ""), None);
+    }
+
+    #[test]
+    fn exact_equal_excluded() {
+        assert_eq!(q("git\n", "git"), None);
+        assert_eq!(q("git\ngit s\n", "git"), Some(&b" s"[..]));
+    }
+
+    #[test]
+    fn frequency_beats_single_older_use() {
+        assert_eq!(q("git a\ngit b\ngit b\ngit c\n", "git "), Some(&b"b"[..]));
+        // a once, older than c once: recency wins the tie-ish case
+        assert_eq!(q("git a\ngit c\n", "git "), Some(&b"c"[..]));
+    }
+
+    #[test]
+    fn recent_beats_ancient_frequent() {
+        let mut d = String::from("make old\n".repeat(5).as_str());
+        d.push_str(&"true\n".repeat(1000));
+        d.push_str("make new\n");
+        assert_eq!(q(&d, "make "), Some(&b"new"[..]));
+    }
+
+    #[test]
+    fn timestamps_skipped() {
+        assert_eq!(q("#1700000000\nls\n#1700000001\n", "#"), None);
+        assert!(is_timestamp(b"#1700000000") && !is_timestamp(b"#") && !is_timestamp(b"#a1"));
+        assert_eq!(q("#1\r\n#12 note\r\n", "#"), Some(&b"12 note"[..]));
+    }
+
+    #[test]
+    fn invalid_utf8_ok() {
+        let d = b"echo \xff\xfe\nls\n";
+        assert_eq!(best_suffix(d, b"echo "), Some(&b"\xff\xfe"[..]));
+        assert_eq!(best_suffix(d, b"\xff"), None);
+    }
+
+    #[test]
+    fn missing_file() {
+        assert!(read_tail(Path::new("/nonexistent/hist"), TAIL_BYTES).is_none());
+    }
+
+    #[test]
+    fn tail_truncation_drops_partial_line() {
+        let p = std::env::temp_dir().join(format!("suggest-test-{}", std::process::id()));
+        std::fs::write(&p, b"abcdef\nline2\nline3\n").unwrap();
+        // last 10 bytes = "ine2\nline3\n"-ish: starts mid "line2"
+        assert_eq!(read_tail(&p, 10).unwrap(), b"line3\n");
+        assert_eq!(read_tail(&p, 1000).unwrap(), b"abcdef\nline2\nline3\n");
+        std::fs::remove_file(&p).ok();
+    }
+}
