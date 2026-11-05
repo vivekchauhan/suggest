@@ -58,12 +58,16 @@ Measured on bash 5.3, Linux:
 
 | | Cost |
 |---|---|
-| Keystroke (handler + binary) | ~1.1 ms |
+| Keystroke, 500-line history (handler + binary) | ~1.1 ms |
+| Keystroke, 32,768-line history (~640 KB) | ~2.3 ms |
 | Suggestion appears/disappears (key rebinds) | ~4–5 ms extra, once |
 | Shell startup (`eval`) | ~1.3 ms |
 | First-prompt setup (once per shell) | ~9 ms |
+| Memory per shell (functions + saved bindings) | ~170 KB |
+| Binary memory per keystroke (exits immediately) | ~2 MB peak |
 
-History size barely matters, since only the last 1 MiB is read.
+About 0.4 ms of each keystroke is process start-up; the rest grows with history
+size, capped by reading at most the last 1 MiB.
 
 ## Limitations
 
