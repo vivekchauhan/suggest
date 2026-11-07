@@ -4,32 +4,61 @@
 # bindings later, eval it again.
 
 __suggest_bin=__SUGGEST_BIN__
-__suggest_ghost= __suggest_for= __suggest_pw= __suggest_ps= __suggest_ready=
+__suggest_ghost= __suggest_for= __suggest_pw= __suggest_ps= __suggest_room=0 __suggest_ready=
 
 # How the ghost is drawn: before running a `bind -x` handler bash clears the prompt's last
 # row (\r\e[K) and afterwards redraws only that row (prompt tail + line) without clearing
 # to EOL. So we print prompt tail + line + grey ghost + \r; bash's redraw overwrites the
 # identical text and the ghost to its right survives.
+#
+# Until something is printed, the row (and the prompt's icon) is blank, so handlers repaint
+# it before any slow work (the query, rebinding keys), and wrap the repaint in synchronized
+# output (\e[?2026h ... \e[?2026l) so terminals that support it never show the blank row.
+__suggest_prompt() {   # once per prompt; no external commands
+  [[ $__suggest_pw ]] && return
+  local p=${PS1@P}
+  p=${p##*$'\n'}
+  __suggest_ps=${p//[$'\001\002']}
+  while [[ $p == *$'\001'*$'\002'* ]]; do p=${p%%$'\001'*}${p#*$'\002'}; done
+  __suggest_pw=${#p}
+}
+
+# Sets __suggest_room: free columns on the prompt's row after the line, or 0 if the line
+# has control chars (newline, tab) or wraps; bash's own redraw handles those. Counts
+# bytes, which is never less than the display width of UTF-8 text.
+__suggest_measure() {
+  local LC_ALL=C
+  if [[ $READLINE_LINE == *[[:cntrl:]]* ]]; then
+    __suggest_room=0
+  else
+    __suggest_room=$(( ${COLUMNS:-80} - __suggest_pw - ${#READLINE_LINE} ))
+  fi
+}
+
+# Repaint the cleared row with grey $1 (call __suggest_measure first).
+__suggest_paint() {
+  (( __suggest_room > 0 )) || return
+  printf '%s%s\e[90m%s\e[0m\e[K\r' "$__suggest_ps" "$READLINE_LINE" "$1" >&2
+}
+
 __suggest_render() {
-  local line=$READLINE_LINE g= room
-  if (( READLINE_POINT == ${#line} && ${#line} )); then
-    if [[ -z $__suggest_pw ]]; then           # once per prompt; no external commands
-      local p=${PS1@P}
-      p=${p##*$'\n'}
-      __suggest_ps=${p//[$'\001\002']}
-      while [[ $p == *$'\001'*$'\002'* ]]; do p=${p%%$'\001'*}${p#*$'\002'}; done
-      __suggest_pw=${#p}
-    fi
-    room=$(( ${COLUMNS:-80} - __suggest_pw - ${#line} - 1 ))
-    if (( room > 0 )); then
-      g=$("$__suggest_bin" query "${HISTFILE:-$HOME/.bash_history}" "$line" 2>/dev/null)
-      g=${g%%[[:cntrl:]]*}
-      g=${g:0:room}
-    fi
+  local line=$READLINE_LINE g= room old=$__suggest_for$__suggest_ghost
+  printf '\e[?2026h' >&2
+  __suggest_prompt
+  __suggest_measure
+  room=$(( __suggest_room - 1 ))
+  if (( READLINE_POINT == ${#line} && ${#line} && room > 0 )); then
+    # Paint before querying, keeping the old ghost while it still matches the line.
+    [[ $__suggest_ghost && $old == "$line"?* ]] && g=${old:${#line}:room}
+    __suggest_paint "$g"
+    g=$("$__suggest_bin" query "${HISTFILE:-$HOME/.bash_history}" "$line" 2>/dev/null)
+    g=${g%%[[:cntrl:]]*}
+    g=${g:0:room}
   fi
   __suggest_ghost=$g __suggest_for=$line
+  __suggest_paint "$g"
+  printf '\e[?2026l' >&2
   if [[ $g ]]; then
-    printf '%s%s\e[90m%s\e[0m\r' "$__suggest_ps" "$line" "$g" >&2
     __suggest_guard
   else
     __suggest_unguard
@@ -94,8 +123,13 @@ __suggest_unguard() {
   for x in "${__suggest_xorigs[@]}"; do bind -m emacs -x "$x"; done
 }
 
-__suggest_clear() {
+__suggest_clear() {   # also a bind -x (via the guard macro): repaint before unbinding
   __suggest_ghost=
+  printf '\e[?2026h' >&2
+  __suggest_prompt
+  __suggest_measure
+  __suggest_paint
+  printf '\e[?2026l' >&2
   __suggest_unguard
 }
 
@@ -144,6 +178,7 @@ __suggest_precmd() {
   local s=$?
   history -a
   __suggest_pw= __suggest_ghost=
+  printf '\e[?2026l' >&2   # end a synchronized update a Ctrl-C may have cut short
   __suggest_unguard   # e.g. after Ctrl-C with a ghost shown
   [[ $__suggest_ready ]] || __suggest_setup
   return $s

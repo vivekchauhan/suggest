@@ -53,6 +53,11 @@ so use Homebrew bash there.
   Bash redraws the same prompt and line over it, so the suggestion stays to the
   right. While a suggestion is visible, other keys are temporarily wrapped so it
   is cleared before they run.
+- **No flicker:** bash blanks the prompt's last line before every `bind -x`
+  handler, so the handler repaints it (keeping the previous suggestion while it
+  still matches) before querying or rebinding keys. The repaint is wrapped in
+  synchronized output (`\e[?2026h`…`\e[?2026l`), so terminals that support it
+  (kitty, alacritty, ghostty, foot, wezterm) never draw the blank line.
 
 ## Performance
 
