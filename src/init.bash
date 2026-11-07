@@ -113,6 +113,8 @@ __suggest_guard() {
   [[ $__suggest_guarded ]] && return
   __suggest_guarded=1
   bind -m emacs "${__suggest_guards[@]}"
+  # Tab accepts the shown ghost; unguard restores its completion binding.
+  bind -m emacs -x '"\C-i": __suggest_forward eol'
 }
 
 __suggest_unguard() {

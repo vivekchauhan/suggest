@@ -35,7 +35,8 @@ so use Homebrew bash there.
 
 | Key | Action |
 |---|---|
-| `→`, `End`, `Ctrl-E`, `Ctrl-F` | Accept the whole suggestion (when the cursor is at the end of the line) |
+| `Tab`, `→`, `End`, `Ctrl-E`, `Ctrl-F` | Accept the whole suggestion (when the cursor is at the end of the line) |
+| `Tab` with no suggestion shown | Normal completion |
 | `Alt-F`, `Ctrl-→` | Accept the next word |
 | anything else | Works as before; the suggestion is cleared first |
 
