@@ -1,19 +1,27 @@
 # suggest: fish/zsh-style grey history suggestions for bash (>= 4.4, emacs mode only;
 # vi mode is not supported). Load with:  eval "$(suggest init bash)"
-# Keys are bound (and other bindings snapshotted) at the first prompt; after changing
-# bindings later, eval it again.
+# Keys are bound (and other bindings and the DEBUG trap snapshotted) at the first prompt;
+# after changing either later, eval it again.
 
 __suggest_bin=__SUGGEST_BIN__
 __suggest_ghost= __suggest_for= __suggest_pw= __suggest_ps= __suggest_room=0 __suggest_ready=
 
 # How the ghost is drawn: before running a `bind -x` handler bash clears the prompt's last
-# row (\r\e[K) and afterwards redraws only that row (prompt tail + line) without clearing
-# to EOL. So we print prompt tail + line + grey ghost + \r; bash's redraw overwrites the
-# identical text and the ghost to its right survives.
+# row (\r\e[K) and afterwards redraws only that row (prompt tail + line) from column 0
+# without clearing to EOL. So we print prompt tail + line + grey ghost; bash's redraw
+# overwrites the identical text and the ghost to its right survives.
 #
 # Until something is printed, the row (and the prompt's icon) is blank, so handlers repaint
 # it before any slow work (the query, rebinding keys), and wrap the repaint in synchronized
 # output (\e[?2026h ... \e[?2026l) so terminals that support it never show the blank row.
+# The repaint leaves the cursor where it belongs (saved with \e7, restored with \e8), and
+# only the handler's last byte moves it to column 0 for bash's redraw: a cursor parked on
+# the prompt's icon during the slow work gets drawn there, and terminals with cursor
+# trails (Tern) streak it across the line.
+# Handlers only draw while bash reads a command: precmd sets __suggest_live and this
+# no-output expansion, appended to PS0, clears it when the command starts (so `read -e`
+# inside a command keeps plain readline behaviour).
+__suggest_ps0='${__suggest_live:$((__suggest_live=0)):0}'
 __suggest_prompt() {   # once per prompt; no external commands
   [[ $__suggest_pw ]] && return
   local p=${PS1@P}
@@ -35,14 +43,21 @@ __suggest_measure() {
   fi
 }
 
-# Repaint the cleared row with grey $1 (call __suggest_measure first).
+# Repaint the cleared row with grey $1, leaving the cursor at READLINE_POINT (call
+# __suggest_measure first). Handlers end with \r once the slow work is done.
 __suggest_paint() {
   (( __suggest_room > 0 )) || return
-  printf '%s%s\e[90m%s\e[0m\e[K\r' "$__suggest_ps" "$READLINE_LINE" "$1" >&2
+  printf '\r%s%s\e7%s\e[90m%s\e[0m\e[K\e8' "$__suggest_ps" \
+    "${READLINE_LINE:0:READLINE_POINT}" "${READLINE_LINE:READLINE_POINT}" "$1" >&2
 }
 
 __suggest_render() {
   local line=$READLINE_LINE g= room old=$__suggest_for$__suggest_ghost
+  if (( ! __suggest_live )); then   # read -e etc.: not a command line, no PS1 to paint
+    __suggest_ghost=
+    __suggest_unguard
+    return
+  fi
   printf '\e[?2026h' >&2
   __suggest_prompt
   __suggest_measure
@@ -63,6 +78,7 @@ __suggest_render() {
   else
     __suggest_unguard
   fi
+  printf '\r' >&2
 }
 
 __suggest_insert() {   # $1: hex code of the typed char
@@ -127,15 +143,33 @@ __suggest_unguard() {
 
 __suggest_clear() {   # also a bind -x (via the guard macro): repaint before unbinding
   __suggest_ghost=
+  (( __suggest_live )) || { __suggest_unguard; return; }
   printf '\e[?2026h' >&2
   __suggest_prompt
   __suggest_measure
   __suggest_paint
   printf '\e[?2026l' >&2
   __suggest_unguard
+  printf '\r' >&2
 }
 
-__suggest_setup() {
+# Prompt integrations (Tern, kitty, bash-preexec) mark a command's start from a DEBUG trap,
+# and bash runs that trap for `bind -x` handlers too, so the first key typed at a prompt
+# looked like a command starting (OSC 133;C, window title, cursor shape) and the real
+# command never got its own mark. Wrap the trap installed by the first prompt so it skips
+# handlers (READLINE_POINT is set only while one runs); called as a function with "$_",
+# it still sees the same $?, PIPESTATUS, $_ and BASH_COMMAND.
+# $1: `trap -p DEBUG` as printed at top level (functions don't see the DEBUG trap).
+__suggest_wrap_debug() {
+  local t=$1 a
+  [[ $t && $t != *__suggest_dbg* ]] || return
+  eval "a=($t)"   # trap -- 'code' DEBUG
+  eval "__suggest_dbg() { ${a[2]}
+}"
+  trap '${READLINE_POINT+: }__suggest_dbg "$_"' DEBUG
+}
+
+__suggest_setup() {   # $1: the DEBUG trap, for __suggest_wrap_debug
   local i k h line
   # Otherwise readline rebinds the tty erase char (\C-?) on every prompt, over our handler.
   bind 'set bind-tty-special-chars off'
@@ -173,26 +207,39 @@ __suggest_setup() {
     __suggest_xorigs+=("$line")
     __suggest_guards+=("\"$k\": \"\\C-x\\C-s!$k\"")
   done < <(bind -m emacs -X)
+  __suggest_wrap_debug "$1"
   __suggest_ready=1
 }
 
-__suggest_precmd() {
+__suggest_precmd() {   # $1: the DEBUG trap until set up (see PROMPT_COMMAND below)
   local s=$?
   history -a
   __suggest_pw= __suggest_ghost=
   printf '\e[?2026l' >&2   # end a synchronized update a Ctrl-C may have cut short
+  [[ $PS0 == *"$__suggest_ps0"* ]] || PS0+=$__suggest_ps0
+  __suggest_live=1
   __suggest_unguard   # e.g. after Ctrl-C with a ghost shown
-  [[ $__suggest_ready ]] || __suggest_setup
+  [[ $__suggest_ready ]] || __suggest_setup "$1"
   return $s
 }
 
 if [[ $- == *i* ]] && (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 )); then
-  # Appended, not prepended: prompt themes (starship) read $? and PIPESTATUS first.
-  if [[ ${PROMPT_COMMAND[*]} != *__suggest_precmd* ]]; then
-    if [[ ${PROMPT_COMMAND@a} == *a* ]]; then
-      PROMPT_COMMAND+=(__suggest_precmd)
+  # Appended, not prepended: prompt themes (starship) read $? and PIPESTATUS first. Until
+  # set up, it also reads the DEBUG trap here, at top level, where `trap -p` can see it.
+  __suggest_pc='__suggest_precmd "${__suggest_ready:-$(trap -p DEBUG)}"'
+  # An entry from an earlier eval (maybe an older version) is replaced in place.
+  if [[ ${PROMPT_COMMAND@a} == *a* ]]; then
+    __suggest_i=${#PROMPT_COMMAND[@]}
+    for __suggest_k in "${!PROMPT_COMMAND[@]}"; do
+      [[ ${PROMPT_COMMAND[__suggest_k]} == *__suggest_precmd* ]] && __suggest_i=$__suggest_k
+    done
+    PROMPT_COMMAND[__suggest_i]=$__suggest_pc
+    unset __suggest_i __suggest_k
+  elif [[ $PROMPT_COMMAND != *"$__suggest_pc"* ]]; then
+    if [[ $PROMPT_COMMAND == *__suggest_precmd* ]]; then
+      PROMPT_COMMAND=${PROMPT_COMMAND/__suggest_precmd/$__suggest_pc}
     else
-      PROMPT_COMMAND=${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}__suggest_precmd
+      PROMPT_COMMAND=${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}$__suggest_pc
     fi
   fi
 fi

@@ -59,6 +59,14 @@ so use Homebrew bash there.
   still matches) before querying or rebinding keys. The repaint is wrapped in
   synchronized output (`\e[?2026h`…`\e[?2026l`), so terminals that support it
   (kitty, alacritty, ghostty, foot, wezterm) never draw the blank line.
+  The repaint leaves the cursor where it belongs and only the handler's last
+  byte moves it to column 0 for readline's redraw. Otherwise it would sit on
+  the prompt's icon for a few ms per key, which cursor-trail animations (Tern's
+  `comet`) smear across the line.
+- **Prompt integrations:** bash runs the DEBUG trap for `bind -x` handlers too,
+  so shell integrations that mark commands from it (such as Tern's) took the
+  first key at each prompt for a command starting. At the first prompt the trap
+  is wrapped to skip handlers.
 
 ## Performance
 
