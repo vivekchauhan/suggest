@@ -4,20 +4,30 @@
 # after changing either later, eval it again.
 
 __suggest_bin=__SUGGEST_BIN__
-__suggest_ghost= __suggest_for= __suggest_pw= __suggest_ps= __suggest_room=0 __suggest_ready=
+__suggest_ghost= __suggest_for= __suggest_point=0 __suggest_pw= __suggest_ps= __suggest_room=0
+__suggest_ready= __suggest_tabbed=
 
 # How the ghost is drawn: before running a `bind -x` handler bash clears the prompt's last
-# row (\r\e[K) and afterwards redraws only that row (prompt tail + line) from column 0
+# row (\r\e[K\r) and afterwards redraws only that row (prompt tail + line) from column 0
 # without clearing to EOL. So we print prompt tail + line + grey ghost; bash's redraw
 # overwrites the identical text and the ghost to its right survives.
 #
-# Until something is printed, the row (and the prompt's icon) is blank, so handlers repaint
-# it before any slow work (the query, rebinding keys), and wrap the repaint in synchronized
-# output (\e[?2026h ... \e[?2026l) so terminals that support it never show the blank row.
-# The repaint leaves the cursor where it belongs (saved with \e7, restored with \e8), and
-# only the handler's last byte moves it to column 0 for bash's redraw: a cursor parked on
-# the prompt's icon during the slow work gets drawn there, and terminals with cursor
-# trails (Tern) streak it across the line.
+# Bash writes that clear with its own write() before the handler runs, so no synchronized
+# output a handler starts can cover it: a terminal that draws as soon as bytes arrive
+# presents the blank row, cursor at column 0, for a frame or two on every key, and cursor
+# trails (Tern's comet) streak from column 0 back to the cursor.
+# So once a handler has drawn the row itself, it holds: it points fd 2 (readline's output)
+# at /dev/null, keeping the terminal on a spare fd. Bash's redraw after the handler and its
+# clear before the next key then never reach the terminal, and the next handler draws over
+# the unchanged row in one synchronized write. Readline still believes it drew what is on
+# screen (minus the ghost). Held, every key we don't handle goes through the guard (below),
+# which releases fd 2 before readline runs it, and precmd releases after a Ctrl-C. Lines
+# that don't fit on the prompt's row are left to bash's own clear and redraw.
+#
+# The first key at a prompt still finds fd 2 live, so its handler repaints the cleared row
+# before the query. Where bash's redraw is visible, the handler's last byte moves the cursor
+# to column 0 for it, so the cursor isn't parked there (and drawn) during slow work.
+#
 # Handlers only draw while bash reads a command: precmd sets __suggest_live and this
 # no-output expansion, appended to PS0, clears it when the command starts (so `read -e`
 # inside a command keeps plain readline behaviour).
@@ -43,42 +53,49 @@ __suggest_measure() {
   fi
 }
 
-# Repaint the cleared row with grey $1, leaving the cursor at READLINE_POINT (call
-# __suggest_measure first). Handlers end with \r once the slow work is done.
+# Draw the prompt's row with grey $1 in one synchronized write, leaving the cursor at
+# READLINE_POINT (call __suggest_measure first).
 __suggest_paint() {
   (( __suggest_room > 0 )) || return
-  printf '\r%s%s\e7%s\e[90m%s\e[0m\e[K\e8' "$__suggest_ps" \
-    "${READLINE_LINE:0:READLINE_POINT}" "${READLINE_LINE:READLINE_POINT}" "$1" >&2
+  printf '\e[?2026h\r%s%s\e7%s\e[90m%s\e[0m\e[K\e8\e[?2026l' "$__suggest_ps" \
+    "${READLINE_LINE:0:READLINE_POINT}" "${READLINE_LINE:READLINE_POINT}" "$1" \
+    >&"${__suggest_tty:-2}"
+}
+
+# End a handler that leaves the line being edited: show grey $1 and hold, or, when the
+# line doesn't fit on the prompt's row, release and leave the redraw to bash.
+__suggest_show() {
+  __suggest_ghost=$1 __suggest_for=$READLINE_LINE __suggest_point=$READLINE_POINT
+  if (( __suggest_room > 0 )); then
+    __suggest_paint "$1"
+    __suggest_hold
+    __suggest_tab "$1"
+  else
+    # Held, bash's clear went to /dev/null; the row fitted on one line, so redo it, last.
+    local cr=${__suggest_tty:+$'\r\e[K'}
+    __suggest_release
+    printf %s "$cr" >&2
+  fi
 }
 
 __suggest_render() {
-  local line=$READLINE_LINE g= room old=$__suggest_for$__suggest_ghost
+  local line=$READLINE_LINE g= room
   if (( ! __suggest_live )); then   # read -e etc.: not a command line, no PS1 to paint
     __suggest_ghost=
-    __suggest_unguard
+    __suggest_release
     return
   fi
-  printf '\e[?2026h' >&2
   __suggest_prompt
   __suggest_measure
   room=$(( __suggest_room - 1 ))
   if (( READLINE_POINT == ${#line} && ${#line} && room > 0 )); then
-    # Paint before querying, keeping the old ghost while it still matches the line.
-    [[ $__suggest_ghost && $old == "$line"?* ]] && g=${old:${#line}:room}
-    __suggest_paint "$g"
+    # Not held, bash has just blanked the row (and no ghost was shown): repaint it first.
+    [[ $__suggest_tty ]] || __suggest_paint
     g=$("$__suggest_bin" query "${HISTFILE:-$HOME/.bash_history}" "$line" 2>/dev/null)
     g=${g%%[[:cntrl:]]*}
     g=${g:0:room}
   fi
-  __suggest_ghost=$g __suggest_for=$line
-  __suggest_paint "$g"
-  printf '\e[?2026l' >&2
-  if [[ $g ]]; then
-    __suggest_guard
-  else
-    __suggest_unguard
-  fi
-  printf '\r' >&2
+  __suggest_show "$g"
 }
 
 __suggest_insert() {   # $1: hex code of the typed char
@@ -106,7 +123,8 @@ __suggest_forward() {  # $1: char | eol | word
       __suggest_render
     else
       READLINE_LINE+=$g READLINE_POINT=$(( ${#line} + ${#g} ))
-      __suggest_clear
+      __suggest_measure
+      __suggest_show
     fi
     return
   fi
@@ -119,38 +137,63 @@ __suggest_forward() {  # $1: char | eol | word
   __suggest_render
 }
 
-# Keys we don't handle let readline redraw the line without clearing to EOL, which would
-# leave stale ghost chars. While a ghost is shown, every other binding K is replaced by the
-# macro "\C-x\C-s!K": \C-x\C-s! is a bind -x (so bash clears the row) that restores the
-# original bindings, then K is re-read and runs its original function. Only the first key
-# goes through the macro, so functions checking rl_last_func (menu-complete cycling,
-# history-search, yank-pop) keep working.
-__suggest_guard() {
-  [[ $__suggest_guarded ]] && return
-  __suggest_guarded=1
+# Held: fd 2 points at /dev/null, the terminal is on fd $__suggest_tty (empty: not held),
+# and keys we don't handle are guarded. Keys we don't handle would let readline redraw the
+# line without clearing to EOL (leaving stale ghost chars) and, held, draw nothing at all.
+# So every other binding K is replaced by the macro "\C-x\C-s!K": \C-x\C-s! is a bind -x
+# that drops the ghost and releases (fd 2 and the original bindings back), then K is re-read
+# and runs its original function. Only the first key goes through the macro, so functions
+# checking rl_last_func (menu-complete cycling, history-search, yank-pop) keep working.
+__suggest_hold() {
+  [[ $__suggest_tty ]] && return
+  exec {__suggest_tty}>&2 2>/dev/null
   bind -m emacs "${__suggest_guards[@]}"
-  # Tab accepts the shown ghost; unguard restores its completion binding.
-  bind -m emacs -x '"\C-i": __suggest_forward eol'
 }
 
-__suggest_unguard() {
-  [[ $__suggest_guarded ]] || return
-  __suggest_guarded=
+__suggest_release() {
+  [[ $__suggest_tty ]] || return
+  exec 2>&"$__suggest_tty" {__suggest_tty}>&-
+  __suggest_tty=
+  if [[ $__suggest_tabbed ]]; then
+    __suggest_tabbed=
+    [[ $__suggest_tabguard ]] || bind -m emacs -r '\C-i'   # else restored below
+  fi
   bind -m emacs "${__suggest_origs[@]}"
   local x
   for x in "${__suggest_xorigs[@]}"; do bind -m emacs -x "$x"; done
 }
 
-__suggest_clear() {   # also a bind -x (via the guard macro): repaint before unbinding
+# Held, Tab accepts the ghost while one is shown, and is guarded (completion) otherwise.
+__suggest_tab() {   # $1: the ghost
+  if [[ $1 ]]; then
+    [[ $__suggest_tabbed ]] && return
+    __suggest_tabbed=1
+    bind -m emacs -x '"\C-i": __suggest_forward eol'
+  elif [[ $__suggest_tabbed ]]; then
+    __suggest_tabbed=
+    if [[ $__suggest_tabguard ]]; then
+      bind -m emacs "$__suggest_tabguard"
+    else
+      bind -m emacs -r '\C-i'
+    fi
+  fi
+}
+
+__suggest_clear() {   # the guard's bind -x: drop the ghost and release before K runs
+  local cr=
   __suggest_ghost=
-  (( __suggest_live )) || { __suggest_unguard; return; }
-  printf '\e[?2026h' >&2
-  __suggest_prompt
-  __suggest_measure
-  __suggest_paint
-  printf '\e[?2026l' >&2
-  __suggest_unguard
-  printf '\r' >&2
+  if (( __suggest_live )); then
+    __suggest_prompt
+    __suggest_measure
+    if (( __suggest_room > 0 )); then
+      __suggest_paint
+      cr=$'\r'   # for bash's redraw, now visible; printed last (see the top)
+    elif [[ $__suggest_tty ]]; then
+      cr=$'\r\e[K'   # bash's clear, which went to /dev/null
+    fi
+  fi
+  __suggest_release
+  printf %s "$cr" >&2
 }
 
 # Prompt integrations (Tern, kitty, bash-preexec) mark a command's start from a DEBUG trap,
@@ -187,7 +230,7 @@ __suggest_setup() {   # $1: the DEBUG trap, for __suggest_wrap_debug
   # Snapshot the remaining bindings; bind -p/-s/-X print re-readable lines.
   # Rebinding costs ~20us per key, so skip keys that re-dispatch or can't change the
   # line, and of the 8-bit self-inserts keep only UTF-8 lead bytes.
-  __suggest_origs=() __suggest_xorigs=() __suggest_guards=()
+  __suggest_origs=() __suggest_xorigs=() __suggest_guards=() __suggest_tabguard=
   while IFS= read -r line; do
     [[ $line == '"'* ]] || continue
     k=${line%%'": '*}
@@ -199,7 +242,7 @@ __suggest_setup() {   # $1: the DEBUG trap, for __suggest_wrap_debug
     __suggest_origs+=("$line")
     __suggest_guards+=("\"$k\": \"\\C-x\\C-s!$k\"")
   done < <(bind -m emacs -p; bind -m emacs -s)
-  # Other tools' bind -x keys (fzf's \C-r) clear the row too, so the ghost must be dropped.
+  # Other tools' bind -x keys (fzf's \C-r) too.
   while IFS= read -r line; do
     [[ $line == *__suggest_* ]] && continue
     k=${line%%'" "'*}
@@ -207,18 +250,27 @@ __suggest_setup() {   # $1: the DEBUG trap, for __suggest_wrap_debug
     __suggest_xorigs+=("$line")
     __suggest_guards+=("\"$k\": \"\\C-x\\C-s!$k\"")
   done < <(bind -m emacs -X)
+  for line in "${__suggest_guards[@]}"; do
+    [[ $line == '"\C-i": '* ]] && __suggest_tabguard=$line
+  done
   __suggest_wrap_debug "$1"
   __suggest_ready=1
 }
 
 __suggest_precmd() {   # $1: the DEBUG trap until set up (see PROMPT_COMMAND below)
-  local s=$?
+  local s=$? c=
+  if [[ $__suggest_tty ]]; then
+    # Still held: readline gave up the line on a signal (Ctrl-C) and its "^C" and newline
+    # went to /dev/null. Print them, dropping the ghost.
+    [[ $(bind -v) == *'echo-control-characters on'* ]] && c='^C'
+    (( __suggest_point == ${#__suggest_for} )) && c=$'\e[K'$c
+    printf '%s\r\n' "$c" >&"$__suggest_tty"
+    __suggest_release
+  fi
   history -a
   __suggest_pw= __suggest_ghost=
-  printf '\e[?2026l' >&2   # end a synchronized update a Ctrl-C may have cut short
   [[ $PS0 == *"$__suggest_ps0"* ]] || PS0+=$__suggest_ps0
   __suggest_live=1
-  __suggest_unguard   # e.g. after Ctrl-C with a ghost shown
   [[ $__suggest_ready ]] || __suggest_setup "$1"
   return $s
 }

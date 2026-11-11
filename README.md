@@ -51,18 +51,18 @@ so use Homebrew bash there.
   current session are suggested immediately (and other shells see them too).
 - **Display:** printable keys are bound with `bind -x`. The handler updates the
   line, then prints the prompt's last line, the line and the grey suggestion.
-  Bash redraws the same prompt and line over it, so the suggestion stays to the
-  right. While a suggestion is visible, other keys are temporarily wrapped so it
-  is cleared before they run.
+  While you type, bash's own output (fd 2) points at `/dev/null`, so readline's
+  redraw after the handler doesn't touch the row. Any other key first restores
+  fd 2 and the original bindings, then runs as before.
 - **No flicker:** bash blanks the prompt's last line before every `bind -x`
-  handler, so the handler repaints it (keeping the previous suggestion while it
-  still matches) before querying or rebinding keys. The repaint is wrapped in
-  synchronized output (`\e[?2026h`…`\e[?2026l`), so terminals that support it
-  (kitty, alacritty, ghostty, foot, wezterm) never draw the blank line.
-  The repaint leaves the cursor where it belongs and only the handler's last
-  byte moves it to column 0 for readline's redraw. Otherwise it would sit on
-  the prompt's icon for a few ms per key, which cursor-trail animations (Tern's
-  `comet`) smear across the line.
+  handler, with its own write, so no synchronized output (`\e[?2026h`…) a
+  handler starts can cover it. Terminals that draw as soon as bytes arrive
+  showed that blank line, cursor at column 0, for a frame or two on every key,
+  and cursor-trail animations (Tern's `comet`) streaked it across the line.
+  With fd 2 muted between keys, that clear never reaches the terminal; each key
+  is a single synchronized write that changes the line in place. Only the first
+  key at a prompt, and the first after a key `suggest` doesn't handle, still
+  follows a visible clear, and its handler repaints before querying.
 - **Prompt integrations:** bash runs the DEBUG trap for `bind -x` handlers too,
   so shell integrations that mark commands from it (such as Tern's) took the
   first key at each prompt for a command starting. At the first prompt the trap
@@ -76,7 +76,7 @@ Measured on bash 5.3, Linux:
 |---|---|
 | Keystroke, 500-line history (handler + binary) | ~1.1 ms |
 | Keystroke, 32,768-line history (~640 KB) | ~2.3 ms |
-| Suggestion appears/disappears (key rebinds) | ~4–5 ms extra, once |
+| First key at a prompt, and the first other key after typing (key rebinds) | ~4–5 ms extra, once |
 | Shell startup (`eval`) | ~1.3 ms |
 | First-prompt setup (once per shell) | ~9 ms |
 | Memory per shell (functions + saved bindings) | ~170 KB |
@@ -89,10 +89,11 @@ size, capped by reading at most the last 1 MiB.
 
 - Emacs mode only; vi mode is not supported.
 - Sets `bind-tty-special-chars off`, so readline keeps the Backspace binding.
-- Ctrl-C while a suggestion is shown leaves the grey text in scrollback.
+- While you type, readline's own output is muted, so a terminal resize isn't
+  redrawn until the next key, and `set -b` job notices printed in between are lost.
 - Wide characters (CJK, emoji) can throw off the "fits on this row" check.
-- Key bindings changed after the first prompt are reset when a suggestion
-  clears; run the `eval` again after changing bindings.
+- Key bindings changed after the first prompt are reset by the next key
+  `suggest` doesn't handle; run the `eval` again after changing bindings.
 
 ## Uninstall
 
