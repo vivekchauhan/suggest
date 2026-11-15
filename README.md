@@ -1,5 +1,7 @@
 # suggest
 
+[![CI](https://github.com/vivekchauhan/suggest/actions/workflows/ci.yml/badge.svg)](https://github.com/vivekchauhan/suggest/actions/workflows/ci.yml)
+
 zsh-autosuggestions-style grey history suggestions for **bash**, from a single
 ~300 KB binary with no dependencies.
 
