@@ -15,6 +15,23 @@ $ git c▌ommit -m "wip"
 
 ## Install
 
+### Omarchy
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/vivekchauhan/suggest/main/install.sh | bash
+```
+
+[`install.sh`](install.sh) downloads the latest release binary, verifies its
+SHA-256 checksum, installs it to `~/.local/bin/suggest`, and appends
+`eval "$(suggest init bash)"` to `~/.bashrc` unless that file already mentions
+it. Then open a new terminal, or run `exec bash`.
+
+It only runs on Omarchy (x86_64) and cancels without changing anything
+elsewhere. Run it again to upgrade, and check the installed version with
+`suggest --version`.
+
+### Build from source
+
 ```bash
 cargo build --release
 cp target/release/suggest ~/.local/bin/
@@ -105,3 +122,17 @@ Remove the `eval` line from `~/.bashrc` and delete `~/.local/bin/suggest`.
 mise install   # project-local Rust toolchain (mise.toml)
 cargo test
 ```
+
+## Releasing
+
+Versions follow [semver](https://semver.org). To cut a release, bump `version`
+in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, merge that to `main`,
+then tag it:
+
+```bash
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+The [release workflow](.github/workflows/release.yml) checks that the tag
+matches `Cargo.toml`, runs the tests, and publishes `suggest-x86_64-linux` and
+its `.sha256` to GitHub Releases, which is where `install.sh` downloads from.
