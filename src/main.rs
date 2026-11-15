@@ -96,8 +96,11 @@ fn main() {
                 }
             }
         }
+        [b"--version"] => {
+            let _ = writeln!(out, "suggest {}", env!("CARGO_PKG_VERSION"));
+        }
         _ => {
-            eprintln!("usage: suggest query <HISTFILE> <PREFIX>\n       suggest init bash");
+            eprintln!("usage: suggest query <HISTFILE> <PREFIX>\n       suggest init bash\n       suggest --version");
             std::process::exit(2);
         }
     }
