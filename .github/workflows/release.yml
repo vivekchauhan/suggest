@@ -8,8 +8,15 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
       - name: Check the tag matches Cargo.toml
@@ -23,9 +30,22 @@ jobs:
       - run: cargo build --release --locked
       - name: Package
         run: |
-          cp target/release/suggest suggest-x86_64-linux
-          sha256sum suggest-x86_64-linux > suggest-x86_64-linux.sha256
+          asset=suggest-${{ matrix.arch }}-linux
+          cp target/release/suggest "$asset"
+          sha256sum "$asset" > "$asset.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: suggest-${{ matrix.arch }}-linux
+          path: suggest-${{ matrix.arch }}-linux*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" suggest-x86_64-linux suggest-x86_64-linux.sha256 --verify-tag --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" suggest-*-linux* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
