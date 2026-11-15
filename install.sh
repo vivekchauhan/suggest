@@ -4,7 +4,6 @@
 set -euo pipefail
 
 releases=https://github.com/vivekchauhan/suggest/releases/latest/download
-asset=suggest-x86_64-linux
 tmp=
 
 die() { echo "suggest: $*" >&2; exit 1; }
@@ -17,7 +16,10 @@ is_omarchy() {
 
 main() {
   is_omarchy || die "this installer only supports Omarchy (https://omarchy.org), so it was cancelled. To build from source, see https://github.com/vivekchauhan/suggest#build-from-source"
-  [[ $(uname -m) == x86_64 ]] || die "only x86_64 is supported, not $(uname -m)"
+  local arch
+  arch=$(uname -m)
+  [[ $arch == x86_64 || $arch == aarch64 ]] || die "only x86_64 and aarch64 are supported, not $arch"
+  local asset=suggest-$arch-linux
 
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
