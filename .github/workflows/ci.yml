@@ -13,3 +13,4 @@ jobs:
       - uses: actions/checkout@v7
       - run: cargo build --release --locked
       - run: cargo test --locked
+      - run: shellcheck install.sh
