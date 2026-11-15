@@ -26,7 +26,7 @@ SHA-256 checksum, installs it to `~/.local/bin/suggest`, and appends
 `eval "$(suggest init bash)"` to `~/.bashrc` unless that file already mentions
 it. Then open a new terminal, or run `exec bash`.
 
-It only runs on Omarchy (x86_64) and cancels without changing anything
+It only runs on Omarchy (x86_64 or ARM64) and cancels without changing anything
 elsewhere. Run it again to upgrade, and check the installed version with
 `suggest --version`.
 
@@ -149,5 +149,6 @@ git tag v0.2.0 && git push origin v0.2.0
 ```
 
 The [release workflow](.github/workflows/release.yml) checks that the tag
-matches `Cargo.toml`, runs the tests, and publishes `suggest-x86_64-linux` and
-its `.sha256` to GitHub Releases, which is where `install.sh` downloads from.
+matches `Cargo.toml`, then builds and tests natively on x86_64 and ARM64 runners.
+It publishes `suggest-x86_64-linux`, `suggest-aarch64-linux` and a `.sha256` for
+each to GitHub Releases, where `install.sh` picks the one matching `uname -m`.
