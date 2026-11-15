@@ -114,7 +114,22 @@ size, capped by reading at most the last 1 MiB.
 
 ## Uninstall
 
-Remove the `eval` line from `~/.bashrc` and delete `~/.local/bin/suggest`.
+```bash
+curl -fsSL https://raw.githubusercontent.com/vivekchauhan/suggest/main/uninstall.sh | bash
+```
+
+[`uninstall.sh`](uninstall.sh) deletes `~/.local/bin/suggest` (only if it really
+is this tool) and removes every line that runs `suggest init bash` from
+`~/.bashrc`, along with the comment `install.sh` added. It first backs up
+`~/.bashrc` to `~/.bashrc.suggest-uninstall.bak`, and edits the file in place, so a
+symlinked `~/.bashrc` stays a symlink. It works on any system, and running it
+again is harmless.
+
+Terminals that are already open keep their bindings, but just stop showing
+suggestions. Open a new terminal, or run `exec bash`, to start clean.
+
+If you installed the binary somewhere other than `~/.local/bin`, the script
+prints where `suggest` still is so you can delete it.
 
 ## Development
 
