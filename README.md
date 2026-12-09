@@ -23,7 +23,7 @@ curl -fsSL https://raw.githubusercontent.com/vivekchauhan/suggest/main/install.s
 
 [`install.sh`](install.sh) downloads the latest release binary, verifies its
 SHA-256 checksum, installs it to `~/.local/bin/suggest`, and appends
-`eval "$(suggest init bash)"` to `~/.bashrc` unless that file already mentions
+`eval "$(~/.local/bin/suggest init bash)"` to `~/.bashrc` unless that file already mentions
 it. Then open a new terminal, or run `exec bash`.
 
 It only runs on Omarchy (x86_64 or ARM64) and cancels without changing anything
