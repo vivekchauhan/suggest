@@ -176,13 +176,15 @@ fn prompt_command_array_appended_once() {
 
 #[test]
 fn first_prompt_binds_keys_and_keeps_others_restorable() {
+    // bind -X prints `"k" "cmd"` on bash 5.3 and `"k": "cmd"` on 5.2: compare without the colon.
     let out = interactive(
         &format!("bind -x '\"\\C-r\": my_search'\n{LOAD}"),
         r#"__suggest_precmd ""
-bind -X | grep -E '^"(a|\\C-\?|\\C-f|\\ef|\\C-x\\C-s!)"' | sort
+nocolon() { sed -E 's/^("([^"\\]|\\.)*"):? /\1 /'; }
+bind -X | grep -E '^"(a|\\C-\?|\\C-f|\\ef|\\C-x\\C-s!)"' | nocolon | sort
 printf 'guard %s\n' "${__suggest_guards[@]}" | grep -F '"\C-r"'
-printf 'xorig %s\n' "${__suggest_xorigs[@]}"
-bind -v | grep bind-tty-special-chars"#,
+printf '%s\n' "${__suggest_xorigs[@]}" | nocolon | sed 's/^/xorig /'
+bind -v | grep -E 'bind-tty-special-chars|convert-meta'"#,
     );
     assert_eq!(
         out,
@@ -195,6 +197,31 @@ bind -v | grep bind-tty-special-chars"#,
             "guard \"\\C-r\": \"\\C-x\\C-s!\\C-r\"\n",
             "xorig \"\\C-r\" \"my_search\"\n",
             "set bind-tty-special-chars off\n",
+            "set convert-meta off\n",
+        )
+    );
+}
+
+#[test]
+fn other_tools_bind_x_keys_parsed_in_both_bash_formats() {
+    // bash 5.2 prints `"k": "cmd"`, 5.3 `"k" "cmd"`; quotes inside the command are escaped.
+    let body = r#"
+bind() {
+  [[ $* == '-m emacs -X' ]] && printf '%s\n' '"\C-r": "fzf_history"' '"\C-t" "say \"a\": \"b\""' \
+    '"\ex": "__suggest_insert 78"'
+  return 0
+}
+__suggest_setup ""
+printf 'g %s\n' "${__suggest_guards[@]}"
+printf 'x %s\n' "${__suggest_xorigs[@]}""#;
+    let (out, _) = handlers("xformats", b"", body);
+    assert_eq!(
+        out,
+        concat!(
+            "g \"\\C-r\": \"\\C-x\\C-s!\\C-r\"\n",
+            "g \"\\C-t\": \"\\C-x\\C-s!\\C-t\"\n",
+            "x \"\\C-r\": \"fzf_history\"\n",
+            "x \"\\C-t\" \"say \\\"a\\\": \\\"b\\\"\"\n",
         )
     );
 }

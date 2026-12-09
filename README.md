@@ -105,7 +105,8 @@ size, capped by reading at most the last 1 MiB.
 ## Limitations
 
 - Emacs mode only; vi mode is not supported.
-- Sets `bind-tty-special-chars off`, so readline keeps the Backspace binding.
+- Sets `bind-tty-special-chars off`, so readline keeps the Backspace binding, and
+  `convert-meta off` (already off in UTF-8 locales), so bash 5.2 keeps Alt-F bound.
 - While you type, readline's own output is muted, so a terminal resize isn't
   redrawn until the next key, and `set -b` job notices printed in between are lost.
 - Wide characters (CJK, emoji) can throw off the "fits on this row" check.

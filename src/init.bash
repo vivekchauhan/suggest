@@ -219,9 +219,12 @@ __suggest_wrap_debug() {
 }
 
 __suggest_setup() {   # $1: the DEBUG trap, for __suggest_wrap_debug
-  local i k h line
+  local i k h line re='^"((\\.|[^"\\])*)"'
   # Otherwise readline rebinds the tty erase char (\C-?) on every prompt, over our handler.
   bind 'set bind-tty-special-chars off'
+  # On in the C locale (off in UTF-8 ones), where bash 5.2 drops the "\ef" handler below
+  # and Alt-F instead hits a guard and types "f".
+  bind 'set convert-meta off'
   for (( i = 32; i < 127; i++ )); do
     printf -v k '\\%03o' "$i"
     printf -v h '%x' "$i"
@@ -248,11 +251,10 @@ __suggest_setup() {   # $1: the DEBUG trap, for __suggest_wrap_debug
     __suggest_origs+=("$line")
     __suggest_guards+=("\"$k\": \"\\C-x\\C-s!$k\"")
   done < <(bind -m emacs -p; bind -m emacs -s)
-  # Other tools' bind -x keys (fzf's \C-r) too.
+  # Other tools' bind -x keys (fzf's \C-r) too. bash 5.3 prints `"k" "cmd"`, 5.2 `"k": "cmd"`.
   while IFS= read -r line; do
-    [[ $line == *__suggest_* ]] && continue
-    k=${line%%'" "'*}
-    k=${k#'"'}
+    [[ $line == *__suggest_* || ! $line =~ $re ]] && continue
+    k=${BASH_REMATCH[1]}
     __suggest_xorigs+=("$line")
     __suggest_guards+=("\"$k\": \"\\C-x\\C-s!$k\"")
   done < <(bind -m emacs -X)
