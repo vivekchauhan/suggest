@@ -138,6 +138,10 @@ mise install   # project-local Rust toolchain (mise.toml)
 cargo test
 ```
 
+`cargo test` runs unit tests, the CLI, the bash key handlers, a real interactive
+bash on a pseudo-terminal, and `install.sh`/`uninstall.sh` against a fake
+`$HOME` with `curl` faked. It needs Linux and bash ≥ 4.4.
+
 ## Releasing
 
 Versions follow [semver](https://semver.org). To cut a release, bump `version`
