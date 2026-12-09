@@ -3,6 +3,9 @@
 # Keys are bound (and other bindings and the DEBUG trap snapshotted) at the first prompt;
 # after changing either later, eval it again.
 
+# `a= b=` assigns empty strings; single-quoted `$` code is expanded later, by bash.
+# shellcheck disable=SC1007,SC2016
+
 __suggest_bin=__SUGGEST_BIN__
 __suggest_ghost= __suggest_for= __suggest_point=0 __suggest_pw= __suggest_ps= __suggest_room=0
 __suggest_ready= __suggest_tabbed=
@@ -91,8 +94,10 @@ __suggest_render() {
   if (( READLINE_POINT == ${#line} && ${#line} && room > 0 )); then
     # Not held, bash has just blanked the row (and no ghost was shown): repaint it first.
     [[ $__suggest_tty ]] || __suggest_paint
-    g=$("$__suggest_bin" query "${HISTFILE:-$HOME/.bash_history}" "$line" 2>/dev/null)
-    g=${g%%[[:cntrl:]]*}
+    # The line goes in the environment, not argv: /proc/PID/cmdline is world-readable
+    # (and audit logs record argv), /proc/PID/environ is readable only by its owner.
+    # The binary also cuts the ghost at the first control char, whatever the locale.
+    g=$(SUGGEST_PREFIX=$line "$__suggest_bin" query "${HISTFILE:-$HOME/.bash_history}" 2>/dev/null)
     g=${g:0:room}
   fi
   __suggest_show "$g"
@@ -100,6 +105,7 @@ __suggest_render() {
 
 __suggest_insert() {   # $1: hex code of the typed char
   local c
+  # shellcheck disable=SC2059 # $1 is two hex digits, building the \xHH escape
   printf -v c "\\x$1"
   READLINE_LINE=${READLINE_LINE:0:READLINE_POINT}$c${READLINE_LINE:READLINE_POINT}
   (( READLINE_POINT++ ))
@@ -118,7 +124,7 @@ __suggest_forward() {  # $1: char | eol | word
   local line=$READLINE_LINE g=$__suggest_ghost
   if [[ $g && $line == "$__suggest_for" ]] && (( READLINE_POINT == ${#line} )); then
     if [[ $1 == word ]]; then
-      [[ $g =~ ^[[:space:]]*[^[:space:]]+ ]] && g=$BASH_REMATCH
+      [[ $g =~ ^[[:space:]]*[^[:space:]]+ ]] && g=${BASH_REMATCH[0]}
       READLINE_LINE+=$g READLINE_POINT=$(( ${#line} + ${#g} ))
       __suggest_render
     else
@@ -280,6 +286,7 @@ if [[ $- == *i* ]] && (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 )); th
   # set up, it also reads the DEBUG trap here, at top level, where `trap -p` can see it.
   __suggest_pc='__suggest_precmd "${__suggest_ready:-$(trap -p DEBUG)}"'
   # An entry from an earlier eval (maybe an older version) is replaced in place.
+  # shellcheck disable=SC2128,SC2178 # PROMPT_COMMAND is a string outside the first branch
   if [[ ${PROMPT_COMMAND@a} == *a* ]]; then
     __suggest_i=${#PROMPT_COMMAND[@]}
     for __suggest_k in "${!PROMPT_COMMAND[@]}"; do

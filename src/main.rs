@@ -10,18 +10,24 @@ const TAIL_BYTES: u64 = 1 << 20;
 const DECAY: f64 = 0.99;
 const INIT_BASH: &str = include_str!("init.bash");
 
-/// Read at most the last `limit` bytes; a truncated read drops the partial first line.
+/// Read at most the last `limit` bytes of a regular file; a truncated read drops the
+/// partial first line. Anything else (FIFO, device) is refused before opening, as opening
+/// or reading it could block or never end.
 fn read_tail(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let len = meta.len();
     let mut f = File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
     let mut buf = Vec::new();
     if len > limit {
         f.seek(SeekFrom::Start(len - limit)).ok()?;
-        f.read_to_end(&mut buf).ok()?;
+        f.take(limit).read_to_end(&mut buf).ok()?;
         let cut = buf.iter().position(|&b| b == b'\n').map_or(buf.len(), |i| i + 1);
         buf.drain(..cut);
     } else {
-        f.read_to_end(&mut buf).ok()?;
+        f.take(limit).read_to_end(&mut buf).ok()?;
     }
     Some(buf)
 }
@@ -56,6 +62,26 @@ fn best_suffix<'a>(data: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
         .map(|(line, _)| &line[prefix.len()..])
 }
 
+/// `s` up to its first control character: C0, DEL, or C1 (as UTF-8 U+0080..U+009F or as a
+/// raw 8-bit byte), so history can't put terminal escape sequences in the ghost whatever
+/// the shell's locale. Other invalid UTF-8 (Latin-1 text) is kept.
+fn printable(s: &[u8]) -> &[u8] {
+    let mut end = 0;
+    for chunk in s.utf8_chunks() {
+        let valid = chunk.valid();
+        if let Some((i, _)) = valid.char_indices().find(|(_, c)| c.is_control()) {
+            return &s[..end + i];
+        }
+        end += valid.len();
+        let invalid = chunk.invalid();
+        if invalid.iter().any(|b| (0x80..0xa0).contains(b)) {
+            return &s[..end];
+        }
+        end += invalid.len();
+    }
+    s
+}
+
 fn shell_quote(s: &[u8]) -> Vec<u8> {
     let mut out = vec![b'\''];
     for &b in s {
@@ -73,10 +99,12 @@ fn main() {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let mut out = std::io::stdout().lock();
     match args.iter().map(|a| a.as_bytes()).collect::<Vec<_>>().as_slice() {
-        [b"query", hist, prefix] => {
+        // The prefix comes from the environment, not argv, which other users can read.
+        [b"query", hist] => {
+            let prefix = std::env::var_os("SUGGEST_PREFIX").unwrap_or_default();
             if let Some(data) = read_tail(Path::new(OsStr::from_bytes(hist)), TAIL_BYTES) {
-                if let Some(s) = best_suffix(&data, prefix) {
-                    let _ = out.write_all(s);
+                if let Some(s) = best_suffix(&data, prefix.as_bytes()) {
+                    let _ = out.write_all(printable(s));
                 }
             }
         }
@@ -100,7 +128,7 @@ fn main() {
             let _ = writeln!(out, "suggest {}", env!("CARGO_PKG_VERSION"));
         }
         _ => {
-            eprintln!("usage: suggest query <HISTFILE> <PREFIX>\n       suggest init bash\n       suggest --version");
+            eprintln!("usage: SUGGEST_PREFIX=<PREFIX> suggest query <HISTFILE>\n       suggest init bash\n       suggest --version");
             std::process::exit(2);
         }
     }
@@ -160,6 +188,24 @@ mod tests {
     #[test]
     fn missing_file() {
         assert!(read_tail(Path::new("/nonexistent/hist"), TAIL_BYTES).is_none());
+    }
+
+    #[test]
+    fn printable_cuts_at_control_chars() {
+        assert_eq!(printable(b"ls \x1b]0;pwned\x07"), b"ls ");
+        assert_eq!(printable(b"a\tb"), b"a");
+        assert_eq!(printable(b"a\x7fb"), b"a");
+        assert_eq!(printable("a\u{9b}31mb".as_bytes()), b"a");
+        assert_eq!(printable(b"a\x9b31mb"), b"a");
+        assert_eq!(printable(b"a\xe2\x9b"), b"a");
+        assert_eq!(printable("caf\u{e9} \u{2014} ok".as_bytes()), "caf\u{e9} \u{2014} ok".as_bytes());
+        assert_eq!(printable(b"latin1 \xe9\xff"), b"latin1 \xe9\xff");
+    }
+
+    #[test]
+    fn non_regular_files_refused() {
+        assert!(read_tail(Path::new("/dev/zero"), TAIL_BYTES).is_none());
+        assert!(read_tail(Path::new("/tmp"), TAIL_BYTES).is_none());
     }
 
     #[test]

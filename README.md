@@ -59,7 +59,7 @@ so use Homebrew bash there.
 
 ## How it works
 
-- **Ranking:** `suggest query <HISTFILE> <PREFIX>` reads the last ≤1 MiB of the
+- **Ranking:** `SUGGEST_PREFIX=<PREFIX> suggest query <HISTFILE>` reads the last ≤1 MiB of the
   history file and prints the rest of the best matching line. Each unique line
   scores `Σ 0.99^age` over its occurrences (age = entries since that use), so
   frequent and recent commands both win. There is no database or daemon: the
