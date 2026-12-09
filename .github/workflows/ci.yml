@@ -13,7 +13,7 @@ jobs:
         runner: [ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: cargo build --release --locked
       - run: cargo test --locked
-      - run: shellcheck install.sh uninstall.sh
+      - run: shellcheck install.sh uninstall.sh src/init.bash
