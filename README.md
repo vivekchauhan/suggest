@@ -3,7 +3,7 @@
 [![CI](https://github.com/vivekchauhan/suggest/actions/workflows/ci.yml/badge.svg)](https://github.com/vivekchauhan/suggest/actions/workflows/ci.yml)
 
 zsh-autosuggestions-style grey history suggestions for **bash**, from a single
-~300 KB binary with no dependencies.
+~1.2 MB static binary with no dependencies.
 
 As you type, the most likely completion from your history appears in grey after
 the cursor. Press → to take it.
@@ -36,6 +36,9 @@ elsewhere. Run it again to upgrade, and check the installed version with
 cargo build --release
 cp target/release/suggest ~/.local/bin/
 ```
+
+On Linux with glibc the build links libc statically, which needs `libc.a`. Some
+distributions package it separately (`glibc-static` on Fedora).
 
 Add this to the **end** of `~/.bashrc`, after starship, fzf and anything else that changes key bindings:
 
@@ -91,15 +94,15 @@ Measured on bash 5.3, Linux:
 
 | | Cost |
 |---|---|
-| Keystroke, 500-line history (handler + binary) | ~1.1 ms |
-| Keystroke, 32,768-line history (~640 KB) | ~2.3 ms |
+| Keystroke, 500-line history (handler + binary) | ~0.9 ms |
+| Keystroke, 32,768-line history (~450 KB) | ~1.7 ms |
 | First key at a prompt, and the first other key after typing (key rebinds) | ~4–5 ms extra, once |
 | Shell startup (`eval`) | ~1.3 ms |
 | First-prompt setup (once per shell) | ~9 ms |
 | Memory per shell (functions + saved bindings) | ~170 KB |
-| Binary memory per keystroke (exits immediately) | ~2 MB peak |
+| Binary memory per keystroke (exits immediately) | ~1 MB peak, ~2 MB with a large history |
 
-About 0.4 ms of each keystroke is process start-up; the rest grows with history
+About 0.2 ms of each keystroke is process start-up; the rest grows with history
 size, capped by reading at most the last 1 MiB.
 
 ## Limitations
