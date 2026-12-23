@@ -37,6 +37,37 @@ fn is_timestamp(line: &[u8]) -> bool {
     line.len() > 1 && line[0] == b'#' && line[1..].iter().all(u8::is_ascii_digit)
 }
 
+/// Offset of the last newline in `d`.
+#[cfg(target_os = "linux")]
+fn last_newline(d: &[u8]) -> Option<usize> {
+    extern "C" {
+        fn memrchr(s: *const u8, c: i32, n: usize) -> *const u8;
+    }
+    // SAFETY: memrchr reads only the d.len() bytes at d and returns a pointer into them or null.
+    let hit = unsafe { memrchr(d.as_ptr(), i32::from(b'\n'), d.len()) };
+    (!hit.is_null()).then(|| hit as usize - d.as_ptr() as usize)
+}
+
+/// macOS's libc has no memrchr.
+#[cfg(not(target_os = "linux"))]
+fn last_newline(d: &[u8]) -> Option<usize> {
+    d.iter().rposition(|&b| b == b'\n')
+}
+
+/// `data.rsplit(|&b| b == b'\n')`, but searching with libc's vectorised memrchr on Linux.
+fn lines_rev(data: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let mut rest = Some(data);
+    std::iter::from_fn(move || {
+        let d = rest?;
+        let Some(at) = last_newline(d) else {
+            rest = None;
+            return Some(d);
+        };
+        rest = Some(&d[..at]);
+        Some(&d[at + 1..])
+    })
+}
+
 /// Best completion suffix for `prefix`, scoring each unique line by sum of DECAY^age.
 fn best_suffix<'a>(data: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
     if prefix.is_empty() {
@@ -45,7 +76,7 @@ fn best_suffix<'a>(data: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
     // line -> (score, age of newest occurrence)
     let mut scores: HashMap<&[u8], (f64, usize)> = HashMap::new();
     let (mut weight, mut age) = (1.0_f64, 0_usize);
-    for raw in data.rsplit(|&b| b == b'\n') {
+    for raw in lines_rev(data) {
         let line = raw.strip_suffix(b"\r").unwrap_or(raw);
         if line.is_empty() || is_timestamp(line) {
             continue;
@@ -176,6 +207,14 @@ mod tests {
         assert_eq!(q("#1700000000\nls\n#1700000001\n", "#"), None);
         assert!(is_timestamp(b"#1700000000") && !is_timestamp(b"#") && !is_timestamp(b"#a1"));
         assert_eq!(q("#1\r\n#12 note\r\n", "#"), Some(&b"12 note"[..]));
+    }
+
+    #[test]
+    fn lines_rev_matches_rsplit() {
+        for d in ["", "\n", "a", "a\n", "\na", "a\n\nb\n", "\n\n\n"] {
+            let want: Vec<_> = d.as_bytes().rsplit(|&b| b == b'\n').collect();
+            assert_eq!(lines_rev(d.as_bytes()).collect::<Vec<_>>(), want, "{d:?}");
+        }
     }
 
     #[test]

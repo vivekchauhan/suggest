@@ -1,0 +1,3 @@
+# `suggest` starts on every keystroke: linking libc statically skips the dynamic loader.
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))']
+rustflags = ["-C", "target-feature=+crt-static"]
